@@ -1,0 +1,27 @@
+# Outputs and temp files
+*output*/
+*outputs*/
+juice-shop-output/
+sentrix-output/
+tachi-output/
+temp_*
+raw_*
+*.sarif
+
+# Cloned/external repos
+juice-shop/
+
+# Local settings and secrets
+.env
+.env.*
+!.env.example
+.pytest_cache/
+__pycache__/
+*.pyc
+
+# Accidental paths from shell quoting
+*Users*
+*Desktop*
+'*'
+'\'*
+"\\'"*
