@@ -299,6 +299,10 @@ def main() -> int:
         if not model:
             model = PROVIDER_DEFAULT_MODELS.get(provider, "gpt-4o")
 
+    if model:
+        model = model.strip().replace(" ", "-").lower()
+
+
     # API Key check validation
     env_key_name = PROVIDER_API_KEYS.get(provider)
     resolved_api_key = api_key
