@@ -17,6 +17,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 # Setup paths relative to the script location
@@ -34,6 +35,7 @@ DISCOVERY_SCRIPT = SCRIPT_DIR / "tachi_arch_discovery.py"
 LLM_CLIENT_SCRIPT = SCRIPT_DIR / "tachi_llm_client.py"
 SARIF_GENERATOR_SCRIPT = SCRIPT_DIR / "generate-threats-sarif.py"
 RISK_SARIF_GENERATOR_SCRIPT = SCRIPT_DIR / "generate-risk-scores-sarif.py"
+COMBINED_REPORT_SCRIPT = SCRIPT_DIR / "generate_combined_report.py"
 
 # Provider details and default models
 PROVIDER_API_KEYS = {
@@ -60,7 +62,9 @@ PROVIDER_DEFAULT_MODELS = {
     "openai": "gpt-4o",
     "gemini": "gemini-1.5-pro",
     "azure-openai": "gpt-4o",
-    "openrouter": "google/gemini-2.5-pro",
+    # OpenRouter model IDs use the format: provider/model-name
+    # Valid examples: anthropic/claude-sonnet-4-5, openai/gpt-4o, google/gemini-pro
+    "openrouter": "anthropic/claude-sonnet-4-5",
     "ollama": "llama3",
     "openai-compatible": "gpt-4o",
 }
@@ -132,11 +136,30 @@ def prompt_user_selection(options: list[str], prompt_msg: str, default: str | No
         print("Invalid selection. Please try again.\n")
 
 
+
 def parse_xml_tags(content: str) -> dict[str, str]:
-    """Parse output text and extract file paths wrapped in <file path="..."> tags."""
-    file_re = re.compile(r'<file\s+path="([^"]+)">\s*(.*?)\s*</file>', re.DOTALL)
-    matches = file_re.findall(content)
-    return {path_rel.strip(): content_file.strip() for path_rel, content_file in matches}
+    """Parse output text and extract file paths wrapped in <file path="..."> tags.
+    
+    Handles both properly closed tags and truncated responses (no closing </file> tag).
+    Splits on opening <file path=...> tags and extracts content for each block.
+    """
+    res = {}
+    # Split on opening <file path="..."> tags
+    # This approach works even when </file> closing tags are missing (truncated response)
+    blocks = re.split(r'<file\s+path="([^"]+)">', content)
+    # blocks[0] is content before first tag (ignored)
+    # blocks[1], blocks[3], blocks[5], ... are the path captures
+    # blocks[2], blocks[4], blocks[6], ... are the content after each path
+    i = 1
+    while i + 1 < len(blocks):
+        path_clean = blocks[i].strip()
+        body_raw = blocks[i + 1]
+        # Strip closing </file> tag if present
+        body_clean = re.sub(r'\s*</file>\s*$', '', body_raw, flags=re.DOTALL).strip()
+        if path_clean and body_clean:
+            res[path_clean] = body_clean
+        i += 2
+    return res
 
 
 def run_command(cmd: list[str], description: str) -> str:
@@ -169,6 +192,11 @@ def main() -> int:
         help="Path to an existing Architecture Reference Document (ARD) markdown file"
     )
 
+    group.add_argument(
+        "--url", "-u",
+        help="Git repository URL to analyze"
+    )
+
     parser.add_argument("--provider", "-p", help="LLM Provider name")
     parser.add_argument("--model", "-m", help="LLM Model identifier")
     parser.add_argument("--api-key", "-k", help="API Key for the provider (overrides environment)")
@@ -176,30 +204,89 @@ def main() -> int:
     parser.add_argument("--yes", "-y", action="store_true", help="Bypass cost confirmation prompt")
     parser.add_argument("--skip-review", action="store_true", help="Bypass ARD review prompt in codebase mode")
     parser.add_argument("--interactive", "-i", action="store_true", help="Force interactive prompts for inputs")
+    parser.add_argument("--non-interactive", action="store_true", help="Bypass all prompts and exit on missing fields")
+    parser.add_argument("--input-type", choices=["directory", "ard", "url"], help="Type of input source (directory, ARD, or URL)")
+    parser.add_argument("--input-path", help="Path or URL to the input source")
     parser.add_argument("--base-url", help="Custom base endpoint URL for LLM calls")
     parser.add_argument("--api-version", help="API version string (Azure OpenAI)")
 
     args = parser.parse_args()
 
+    # Resolve aliases/alternatives for input settings
+    codebase_path = args.codebase
+    ard_path = args.ard
+    url_path = args.url
+
+    if args.input_type or args.input_path:
+        if not args.input_type or not args.input_path:
+            print("::error::Both --input-type and --input-path must be specified together.", file=sys.stderr)
+            return 1
+        if args.codebase or args.ard or args.url:
+            print("::error::Cannot combine --input-type/--input-path with --codebase/--ard/--url.", file=sys.stderr)
+            return 1
+        if args.input_type == "directory":
+            codebase_path = args.input_path
+        elif args.input_type == "ard":
+            ard_path = args.input_path
+        elif args.input_type == "url":
+            url_path = args.input_path
+
+    temp_clone_dir = None
+    if url_path:
+        print(f"Cloning repository URL: {url_path} ...")
+        temp_clone_dir = tempfile.mkdtemp(prefix="tachi_git_")
+        clone_cmd = ["git", "clone", "--depth", "1", url_path, temp_clone_dir]
+        try:
+            run_command(clone_cmd, f"Git clone '{url_path}'")
+        except Exception as e:
+            print(f"::error::Failed to clone git repository '{url_path}': {e}", file=sys.stderr)
+            shutil.rmtree(temp_clone_dir, ignore_errors=True)
+            return 1
+
+        codebase_path = temp_clone_dir
+
+    # Enforce non-interactive validation checks
+    if args.non_interactive:
+        missing = []
+        if not codebase_path and not ard_path:
+            missing.append("--codebase/--ard/--url or --input-type/--input-path")
+        if not args.provider:
+            missing.append("--provider")
+        if not args.model:
+            missing.append("--model")
+        if not args.output_dir:
+            missing.append("--output-dir")
+        if missing:
+            print(f"::error::Missing required flags for non-interactive mode: {', '.join(missing)}", file=sys.stderr)
+            if temp_clone_dir:
+                shutil.rmtree(temp_clone_dir, ignore_errors=True)
+            return 1
+
     # Determine if we should run interactively
-    is_interactive = args.interactive or (
-        not args.codebase and not args.ard and sys.stdin.isatty()
+    is_interactive = not args.non_interactive and (
+        args.interactive or (not codebase_path and not ard_path and sys.stdin.isatty())
     )
 
-    if not args.codebase and not args.ard and not is_interactive:
-        print("::error::Non-interactive execution requires either --codebase or --ard.", file=sys.stderr)
+    if not codebase_path and not ard_path and not is_interactive:
+        print("::error::Non-interactive execution requires either --codebase, --ard, --url, or --input-path.", file=sys.stderr)
+        if temp_clone_dir:
+            shutil.rmtree(temp_clone_dir, ignore_errors=True)
         return 1
 
     # Ensure system prompts exist
     for agent_path in (ORCHESTRATOR_AGENT, RISK_SCORER_AGENT, THREAT_REPORT_AGENT):
         if not agent_path.is_file():
             print(f"::error::Required prompt agent file not found: {agent_path}", file=sys.stderr)
+            if temp_clone_dir:
+                shutil.rmtree(temp_clone_dir, ignore_errors=True)
             return 1
 
     # Ensure scripts exist
-    for script_path in (DISCOVERY_SCRIPT, LLM_CLIENT_SCRIPT, SARIF_GENERATOR_SCRIPT, RISK_SARIF_GENERATOR_SCRIPT):
+    for script_path in (DISCOVERY_SCRIPT, LLM_CLIENT_SCRIPT, SARIF_GENERATOR_SCRIPT, RISK_SARIF_GENERATOR_SCRIPT, COMBINED_REPORT_SCRIPT):
         if not script_path.is_file():
             print(f"::error::Required helper script not found: {script_path}", file=sys.stderr)
+            if temp_clone_dir:
+                shutil.rmtree(temp_clone_dir, ignore_errors=True)
             return 1
 
     # 1. Resolve Mode & Paths
@@ -207,23 +294,33 @@ def main() -> int:
     target_path = ""
 
     if is_interactive:
-        if args.codebase:
+        if codebase_path:
             scan_mode = "codebase"
-            target_path = args.codebase
-        elif args.ard:
+            target_path = codebase_path
+        elif ard_path:
             scan_mode = "ard"
-            target_path = args.ard
+            target_path = ard_path
         else:
             mode_choice = prompt_user_selection(
-                ["Codebase (Scan directory)", "ARD (Use existing markdown ARD)"],
+                ["Codebase (Scan directory)", "ARD (Use existing markdown ARD)", "Git Repository URL"],
                 "Select Tachi input mode:",
                 "Codebase (Scan directory)"
             )
-            scan_mode = "codebase" if "Codebase" in mode_choice else "ard"
-
-            if scan_mode == "codebase":
+            if "URL" in mode_choice:
+                repo_url = input("Enter Git Repository URL: ").strip()
+                if not repo_url:
+                    print("URL is required.")
+                    return 1
+                temp_clone_dir = tempfile.mkdtemp(prefix="tachi_git_")
+                clone_cmd = ["git", "clone", "--depth", "1", repo_url, temp_clone_dir]
+                run_command(clone_cmd, f"Git clone '{repo_url}'")
+                scan_mode = "codebase"
+                target_path = temp_clone_dir
+            elif "Codebase" in mode_choice:
+                scan_mode = "codebase"
                 target_path = input("Enter codebase directory path [default: .]: ").strip() or "."
             else:
+                scan_mode = "ard"
                 while True:
                     target_path = input("Enter existing ARD file path: ").strip()
                     if target_path:
@@ -238,8 +335,8 @@ def main() -> int:
             output_dir = Path(output_dir_str) if output_dir_str else DEFAULT_OUTPUT_DIR
     else:
         # Non-interactive mode path resolution
-        scan_mode = "codebase" if args.codebase else "ard"
-        target_path = args.codebase if args.codebase else args.ard
+        scan_mode = "codebase" if codebase_path else "ard"
+        target_path = codebase_path if codebase_path else ard_path
         output_dir = Path(args.output_dir) if args.output_dir else DEFAULT_OUTPUT_DIR
 
     # Validate target existence
@@ -247,10 +344,14 @@ def main() -> int:
     if scan_mode == "codebase":
         if not target_path_resolved.is_dir():
             print(f"::error::Target codebase directory does not exist: {target_path}", file=sys.stderr)
+            if temp_clone_dir:
+                shutil.rmtree(temp_clone_dir, ignore_errors=True)
             return 1
     else:
         if not target_path_resolved.is_file():
             print(f"::error::Existing ARD file does not exist: {target_path}", file=sys.stderr)
+            if temp_clone_dir:
+                shutil.rmtree(temp_clone_dir, ignore_errors=True)
             return 1
 
     # 2. Resolve Provider, Model, and API Key
@@ -400,8 +501,10 @@ def main() -> int:
     # Only forward a custom base URL to providers that actually use the OpenAI wire
     # format.  OPENAI_BASE_URL must never be sent to the Anthropic / Gemini / Ollama
     # providers — they use their own SDKs and will reject or silently misroute the call.
-    if provider in _OPENAI_WIRE_PROVIDERS:
+    if provider in ("openai", "openai-compatible", "azure-openai"):
         base_url_resolved = args.base_url or os.environ.get("OPENAI_BASE_URL") or os.environ.get("OPENAI_API_BASE")
+    elif provider == "openrouter":
+        base_url_resolved = args.base_url or os.environ.get("OPENROUTER_BASE_URL") or None
     else:
         # For non-OpenAI-wire providers only honour an explicit --base-url CLI flag;
         # never pick it up from OPENAI_* environment variables.
@@ -425,6 +528,7 @@ Please analyze the following architecture description and generate the threat mo
 
 Because this is a zero-dependency headless invocation, you must output threats.md, threats.sarif, and threat-report.md in a single response, along with any required attack tree files in the format `<file path="attack-trees/{{finding-id}}.md">`.
 Please wrap the content of each file in XML-style tags as shown below. Do not wrap the whole response in any additional markdown code blocks.
+CRITICAL REQUIREMENT: DO NOT output any preamble, introductory narrative, or chain-of-thought analysis. You MUST start your response immediately with <file path="threats.md">.
 
 CRITICAL REQUIREMENT: For threats.md, do NOT use lists or text bullet-points for threat findings. You MUST use markdown tables exactly as defined in the template below. The headings must match the template exactly so that automated scripts can parse them.
 
@@ -645,7 +749,7 @@ Here is the input architecture description content:
         "openai": 16384,
         "gemini": 8192,
         "azure-openai": 16384,
-        "openrouter": 16384,
+        "openrouter": 64000,
         "ollama": 4096,
         "openai-compatible": 4096,
     }
@@ -668,7 +772,17 @@ Here is the input architecture description content:
 
     threats_files = parse_xml_tags(raw_threats)
     if "threats.md" not in threats_files or "threat-report.md" not in threats_files:
-        print("::error::Required XML tags <file path=\"threats.md\"> or <file path=\"threat-report.md\"> are missing or malformed in LLM response.", file=sys.stderr)
+        found_keys = list(threats_files.keys()) if threats_files else []
+        missing = [f for f in ["threats.md", "threat-report.md"] if f not in threats_files]
+        raw_preview = raw_threats[:500].replace("\n", "\\n") if raw_threats else "(empty)"
+        print(
+            f"::error::Required XML tags missing from LLM response.\n"
+            f"  Missing files: {missing}\n"
+            f"  Found files: {found_keys}\n"
+            f"  Response size: {len(raw_threats)} bytes\n"
+            f"  Response preview (first 500 chars): {raw_preview}",
+            file=sys.stderr,
+        )
         return 1
 
     # Save parsed files from Call 1 (threats.md, threat-report.md, and any attack-trees)
@@ -792,11 +906,28 @@ Here is the input threats.md content:
         print(f"::error::The generated risk-scores.sarif is not valid JSON.\nDetails: {e}", file=sys.stderr)
         return 1
 
-    # Cleanup temp risk prompt
-    if temp_risk_user.is_file():
-        temp_risk_user.unlink()
+    # --------------------------------------------------------------------------
+    # Step 3: Combined Client Report (deterministic, no LLM call)
+    # --------------------------------------------------------------------------
+    combined_report_cmd = [
+        sys.executable,
+        str(COMBINED_REPORT_SCRIPT),
+        "--output-dir", str(output_dir),
+    ]
+    run_command(combined_report_cmd, "Combined Client Report Generation")
 
-    print(f"\nAll 7 threat modeling artifacts have been generated under directory: {output_dir}")
+    combined_report_path = output_dir / "combined-report.md"
+    if not combined_report_path.is_file() or combined_report_path.stat().st_size == 0:
+        # Non-fatal — log a warning but don't fail the scan
+        print("Warning: combined-report.md was not generated. Scan outputs are still complete.", file=sys.stderr)
+    else:
+        print(f"Generated combined-report.md successfully.")
+
+    # Cleanup temp cloned git repository if present
+    if temp_clone_dir:
+        shutil.rmtree(temp_clone_dir, ignore_errors=True)
+
+    print(f"\nAll 8 threat modeling artifacts have been generated under directory: {output_dir}")
     return 0
 
 

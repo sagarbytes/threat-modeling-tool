@@ -1,0 +1,43 @@
+.finding-row {
+  cursor: pointer;
+  transition: background var(--transition-fast);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.finding-row:hover {
+  background: var(--color-surface);
+}
+
+.finding-row--selected {
+  background: var(--color-accent-light) !important;
+}
+
+.finding-row__cell {
+  padding: 10px var(--space-4);
+  font-size: var(--text-sm);
+  color: var(--color-text-secondary);
+  text-align: left;
+}
+
+.finding-row__cell--id {
+  font-family: var(--font-mono);
+  font-weight: var(--fw-semibold);
+  color: var(--color-text-primary);
+  width: 70px;
+}
+
+.finding-row__cell--component {
+  font-weight: var(--fw-medium);
+  color: var(--color-text-primary);
+}
+
+.finding-row__cell--score {
+  font-family: var(--font-mono);
+  font-weight: var(--fw-semibold);
+  color: var(--color-text-primary);
+  width: 60px;
+}
+
+.finding-row__cell--desc {
+  max-width: 400px;
+}

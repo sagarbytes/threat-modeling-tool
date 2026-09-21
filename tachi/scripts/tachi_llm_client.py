@@ -24,10 +24,28 @@ PROVIDER_TOKEN_CEILINGS = {
     "openai": 16384,
     "gemini": 8192,
     "azure-openai": 16384,
-    "openrouter": 16384,   # varies by routed model; treat as a soft default
+    "openrouter": 65536,   # varies by routed model; claude-sonnet-4-5 supports up to 64k output tokens
     "ollama": 4096,        # conservative default; local models vary widely
     "openai-compatible": 4096,
 }
+
+
+def extract_message_content(msg: dict) -> str:
+    """Safely extract string content from OpenAI/OpenRouter style message dictionary."""
+    if not isinstance(msg, dict):
+        return ""
+    content = msg.get("content")
+    if content is None:
+        content = msg.get("reasoning") or msg.get("text") or ""
+    if isinstance(content, list):
+        parts = []
+        for item in content:
+            if isinstance(item, dict):
+                parts.append(item.get("text", "") or item.get("content", ""))
+            elif isinstance(item, str):
+                parts.append(item)
+        return "".join(parts)
+    return str(content) if content is not None else ""
 
 
 class BaseProvider:
@@ -126,7 +144,10 @@ class OpenAIProvider(BaseProvider):
         if status == 200:
             try:
                 data = json.loads(response_body)
-                return data["choices"][0]["message"]["content"]
+                content = extract_message_content(data["choices"][0]["message"])
+                if content is None:
+                    content = ""
+                return content
             except Exception as e:
                 raise ValueError(f"Failed to parse OpenAI response: {e}. Raw response: {response_body}")
         else:
@@ -174,7 +195,8 @@ class GeminiProvider(BaseProvider):
         if status == 200:
             try:
                 data = json.loads(response_body)
-                return data["candidates"][0]["content"]["parts"][0]["text"]
+                content = data["candidates"][0]["content"]["parts"][0]["text"]
+                return content if content is not None else ""
             except Exception as e:
                 raise ValueError(f"Failed to parse Gemini response: {e}. Raw response: {response_body}")
         else:
@@ -216,7 +238,8 @@ class AzureOpenAIProvider(BaseProvider):
         if status == 200:
             try:
                 data = json.loads(response_body)
-                return data["choices"][0]["message"]["content"]
+                content = extract_message_content(data["choices"][0]["message"])
+                return content if content is not None else ""
             except Exception as e:
                 raise ValueError(f"Failed to parse Azure OpenAI response: {e}. Raw response: {response_body}")
         else:
@@ -254,7 +277,8 @@ class OpenRouterProvider(BaseProvider):
         if status == 200:
             try:
                 data = json.loads(response_body)
-                return data["choices"][0]["message"]["content"]
+                content = extract_message_content(data["choices"][0]["message"])
+                return content if content is not None else ""
             except Exception as e:
                 raise ValueError(f"Failed to parse OpenRouter response: {e}. Raw response: {response_body}")
         else:
@@ -295,7 +319,8 @@ class OllamaProvider(BaseProvider):
         if status == 200:
             try:
                 data = json.loads(response_body)
-                return data["message"]["content"]
+                content = data["message"]["content"]
+                return content if content is not None else ""
             except Exception as e:
                 raise ValueError(f"Failed to parse Ollama response: {e}. Raw response: {response_body}")
         else:
@@ -342,7 +367,8 @@ class OpenAICompatibleProvider(BaseProvider):
         if status == 200:
             try:
                 data = json.loads(response_body)
-                return data["choices"][0]["message"]["content"]
+                content = extract_message_content(data["choices"][0]["message"])
+                return content if content is not None else ""
             except Exception as e:
                 raise ValueError(f"Failed to parse response: {e}. Raw response: {response_body}")
         else:
@@ -582,6 +608,9 @@ def run_client(args: argparse.Namespace) -> int:
             output = provider.generate(
                 system_prompt, user_prompt, clamped_max_tokens, args.timeout
             )
+            
+            if output is None:
+                output = ""
             
             # Write out result
             with open(args.output, "w", encoding="utf-8") as f:

@@ -402,6 +402,86 @@ def test_deterministic_risk_scores_sarif_generation(tmp_path):
     assert finding_ids == {"S-1", "AG-1"}
 
 
+def test_non_interactive_success(mock_env):
+    """Verify that tachi_run succeeds in non-interactive mode when all required arguments are present."""
+    mock_args = argparse_mock(
+        codebase=None,
+        ard="test-ard.md",
+        provider="openai",
+        model="gpt-4o",
+        output_dir="test-out",
+        non_interactive=True,
+        interactive=False
+    )
+    os.environ["OPENAI_API_KEY"] = "test-key"
+
+    # Orchestrator response mock data
+    orchestrator_stdout = (
+        '<file path="threats.md">\n---\nschema_version: "1.4"\n---\n</file>\n'
+        '<file path="threat-report.md">\n# Report\n</file>'
+    )
+    risk_scorer_stdout = '<file path="risk-scores.md">\n# Risk Scores\n</file>'
+
+    with patch("sys.stdin.isatty", return_value=False), \
+         patch("argparse.ArgumentParser.parse_args", return_value=mock_args), \
+         patch("pathlib.Path.is_file", return_value=True), \
+         patch("pathlib.Path.is_dir", return_value=True), \
+         patch("pathlib.Path.stat", return_value=MagicMock(st_size=1000)), \
+         patch("pathlib.Path.mkdir"), \
+         patch("shutil.copy2"), \
+         patch("subprocess.run") as mock_sub:
+
+        def mock_run_side_effect(cmd, **kwargs):
+            cmd_str = " ".join(cmd)
+            if "tachi_llm_client.py" in cmd_str:
+                if "orchestrator.md" in cmd_str:
+                    Path("test-out/raw_threats_output.txt").write_text(orchestrator_stdout, encoding="utf-8")
+                elif "risk-scorer.md" in cmd_str:
+                    Path("test-out/raw_risk_output.txt").write_text(risk_scorer_stdout, encoding="utf-8")
+            elif "generate-threats-sarif.py" in cmd_str:
+                Path("test-out/threats.sarif").write_text("{}", encoding="utf-8")
+            elif "generate-risk-scores-sarif.py" in cmd_str:
+                Path("test-out/risk-scores.sarif").write_text('{"runs": []}', encoding="utf-8")
+            return MagicMock(returncode=0)
+
+        mock_sub.side_effect = mock_run_side_effect
+
+        fake_files = {}
+        def mock_read_text(self, *args, **kwargs):
+            return fake_files.get(str(self), "dummy content")
+
+        def mock_write_text(self, text, *args, **kwargs):
+            fake_files[str(self)] = text
+
+        with patch("pathlib.Path.read_text", mock_read_text), \
+             patch("pathlib.Path.write_text", mock_write_text), \
+             patch("pathlib.Path.unlink"):
+            
+            fake_files[str(Path("test-ard.md").resolve())] = "architecture content"
+            fake_files[str(Path("test-out/architecture.md"))] = "architecture content"
+
+            ret = tachi_run.main()
+            assert ret == 0
+
+
+def test_non_interactive_missing_required_flag(mock_env):
+    """Verify that tachi_run fails immediately in non-interactive mode if any required argument is missing."""
+    # Missing provider
+    mock_args = argparse_mock(
+        codebase=None,
+        ard="test-ard.md",
+        provider=None,
+        model="gpt-4o",
+        output_dir="test-out",
+        non_interactive=True,
+        interactive=False
+    )
+    with patch("sys.stdin.isatty", return_value=False), \
+         patch("argparse.ArgumentParser.parse_args", return_value=mock_args):
+        ret = tachi_run.main()
+        assert ret == 1
+
+
 def argparse_mock(**kwargs):
     """Helper to mock argparse.Namespace objects."""
     args = MagicMock()
@@ -414,6 +494,9 @@ def argparse_mock(**kwargs):
     args.yes = kwargs.get("yes", False)
     args.skip_review = kwargs.get("skip_review", False)
     args.interactive = kwargs.get("interactive", False)
+    args.non_interactive = kwargs.get("non_interactive", False)
+    args.input_type = kwargs.get("input_type", None)
+    args.input_path = kwargs.get("input_path", None)
     args.base_url = kwargs.get("base_url", None)
     args.api_version = kwargs.get("api_version", None)
     return args

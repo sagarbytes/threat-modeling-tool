@@ -1,0 +1,10 @@
+{
+  "name": "threat-modeling-tool",
+  "version": "1.0.0",
+  "description": "Root workspace workspace runner for local Threat Modeling desktop app",
+  "private": true,
+  "scripts": {
+    "dev": "npm run dev --prefix frontend",
+    "build": "npm run build --prefix frontend"
+  }
+}

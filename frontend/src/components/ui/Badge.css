@@ -1,0 +1,70 @@
+.severity-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  font-size: var(--text-xs);
+  font-weight: var(--fw-semibold);
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  border: 1px solid transparent;
+}
+
+.severity-badge--sm { font-size: 10px; padding: 1px 6px; }
+
+.severity-badge__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+/* Critical */
+.severity-badge--critical {
+  color: var(--severity-critical);
+  background: var(--severity-critical-bg);
+  border-color: var(--severity-critical-border);
+}
+
+/* High */
+.severity-badge--high {
+  color: var(--severity-high);
+  background: var(--severity-high-bg);
+  border-color: var(--severity-high-border);
+}
+
+/* Medium */
+.severity-badge--medium {
+  color: var(--severity-medium);
+  background: var(--severity-medium-bg);
+  border-color: var(--severity-medium-border);
+}
+
+/* Low */
+.severity-badge--low {
+  color: var(--severity-low);
+  background: var(--severity-low-bg);
+  border-color: var(--severity-low-border);
+}
+
+/* Note */
+.severity-badge--note {
+  color: var(--severity-note);
+  background: var(--severity-note-bg);
+  border-color: var(--severity-note-border);
+}
+
+/* Category badge */
+.category-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  font-size: var(--text-xs);
+  font-weight: var(--fw-medium);
+  color: var(--color-text-muted);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  white-space: nowrap;
+}
